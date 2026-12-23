@@ -94,7 +94,7 @@
 | 自由浮空软边界 | 云顶 `y_max − 1.15` 以上 `a_y −= 2.6g·clamp(over, 0, 1.4)`；左右各 1.0 外 `a_x = ∓16·Δx` |
 | 流动高亮 / 丝带 | 20 段丝带；流动包局部鼓包 `×1.62`（σ = 0.075）、高亮 `aPulse`（最多 2 个/纤维） |
 
-原生测试：`cargo test --offline -p goo-core`（或 `npm run test:core`）共 **18 项**，覆盖落地稳定、桁架承重、受拉断链、桥接管触发流动、撤回、浮空浮力、游离粘粘回牵、流体池可见性与守恒、预览预测，以及：
+原生测试：`cargo test --offline -p goo-core`（或 `npm run test:core`）共 **19 项**，覆盖落地稳定、桁架承重、受拉断链、桥接管触发流动、撤回、浮空浮力、游离粘粘回牵、流体池可见性与守恒、预览预测，以及：
 - `jelly_shapes_stay_plump_under_load_and_impact`（负载与冲击下形变奇异值始终落在饱满脸区间、长宽比 ≤ 1.26）
 - `link_wobble_responds_to_motion_and_rings_down`（拱形模态被运动激励、静置后阻尼收敛）
 - `link_second_bend_mode_rings_down`（S 形模态被端部剪切激励、阻尼收敛且不越界）
@@ -102,6 +102,9 @@
 - `flowing_packets_make_built_goo_jiggle`（流动包让已搭建粘粘鼓胀且始终夹紧在安全范围）
 - `updraft_lifts_free_goo_and_lightens_built_span`（自由粘粘在气流柱内上升、已搭建 V 形支架被显著托轻）
 - `swinging_anchor_carries_built_goo`（摆动锚点带着已搭建结构同摆、升降锚点按行程滑动且不断链）
+- `flow_packets_travel_from_source_toward_pipe`（流动包渲染位置沿 BFS 路径方向 `nodes[seg] → nodes[seg+1]` 插值：在真实搭建产生的「`link.a` = 新粘粘」反向存储下仍从源锚点单调驶向吸管）
+
+**流动包定向（`packet_position`）**：BFS 返回的 `nodes` 按 `源 → 管` 排列，`edges[k]` 连接 `nodes[k]` 与 `nodes[k+1]`，但 `Link` 的存储顺序是任意的（`add_link(id, support)` 总是把新粘粘记为 `l.a`）。因此渲染位置必须用 `p.nodes[seg]` / `p.nodes[seg + 1]` 取端点，再以 `t ∈ [0,1]` 沿路径方向插值并叠加垂直于路径的摆动 `0.13·sin(πt)·sin(phase + 6.5t + 1.7·distance)`；若直接按 `l.a → l.b` 插值，粘团会在每根纤维上倒着爬。`links.js` 侧用流动包逐帧位移在弦上的投影投票，平滑得到每根纤维的带符号流向 `flowSgn`，并写入 `aStyle.z`，使着色器里的流动光波 `sin(11·u·flowSgn − 9.5t)`、蠕动凸起 `sin(9·u·flowSgn − 8.5t)`、内部糖浆纹理漂移与顶点上的行波全部顺着真实流动方向推进。
 
 ## 4. 地形与视觉程序化（`src/render/terrain.js`、`links.js`、`blobs.js`）
 

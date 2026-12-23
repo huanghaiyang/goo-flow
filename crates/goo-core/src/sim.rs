@@ -1674,8 +1674,15 @@ impl GooWorld {
             _ => return self.pipe,
         };
         let l = self.links[e];
-        let a = self.nodes[l.a].pos;
-        let b = self.nodes[l.b].pos;
+        // Interpolate along the *path* direction (nodes[seg] -> nodes[seg + 1]). The stored
+        // link order (l.a, l.b) is arbitrary — a freshly built goo is always stored as l.a —
+        // so using it directly made beads crawl backwards along every strand.
+        let (from, to) = match (p.nodes.get(seg), p.nodes.get(seg + 1)) {
+            (Some(&n0), Some(&n1)) if n0 < self.nodes.len() && n1 < self.nodes.len() => (n0, n1),
+            _ => (l.a, l.b),
+        };
+        let a = self.nodes[from].pos;
+        let b = self.nodes[to].pos;
         let t = p.t.clamp(0.0, 1.0);
         let d = (b - a).normalized();
         let nrm = d.perp();
@@ -2580,6 +2587,68 @@ mod tests {
         assert!(collected >= 3, "expected 3 collected, got {collected}");
         let json = w.stats_json();
         assert!(json.contains("\"collected\":3"));
+    }
+
+    #[test]
+    fn flow_packets_travel_from_source_toward_pipe() {
+        let mut w = GooWorld::new();
+        setup_floor(&mut w);
+        let src = w.add_anchor(0.0, 1.0, true);
+        let _b = w.add_anchor(3.0, 0.8, false);
+        let g = w.add_free(2.35, 2.0, 0) as usize;
+        assert_eq!(pick_build(&mut w, g as i32, 2.35, 2.0), 2);
+        for k in 0..5 {
+            w.add_free(-4.0 + k as f32 * 0.9, -0.5, 0);
+        }
+        w.set_goal(3.2, 2.0, 1.3, src, 3);
+        w.set_spawn_point(-3.0, -0.2);
+        w.set_packet_speed(6.0, 0.12);
+        // The links are stored as (new goo, support) — i.e. reversed relative to the BFS path
+        // src -> g — so sample the rendered packet position projected onto that chord.
+        let mut tracked: Option<u32> = None;
+        let mut first_proj: Option<f32> = None;
+        let mut last_proj = 0.0f32;
+        let mut prev_proj = f32::NEG_INFINITY;
+        let mut monotonic = true;
+        for _ in 0..240 {
+            w.step(1.0 / 60.0);
+            let pi = match tracked {
+                Some(seed) => match w.packets.iter().position(|p| p.active && p.seed == seed) {
+                    Some(i) => i,
+                    None => break, // tracked packet has been collected
+                },
+                None => match w.packets.iter().position(|p| p.active) {
+                    Some(i) => {
+                        tracked = Some(w.packets[i].seed);
+                        i
+                    }
+                    None => continue,
+                },
+            };
+            let a = w.nodes[src as usize].pos;
+            let b = w.nodes[g].pos;
+            let ab = b - a;
+            let len = ab.len().max(1e-4);
+            let dir = ab * (1.0 / len);
+            let pos = w.packet_position(&w.packets[pi]);
+            let proj = (pos - a).dot(dir) / len;
+            if first_proj.is_none() {
+                first_proj = Some(proj);
+            }
+            if proj < prev_proj - 0.02 {
+                monotonic = false;
+            }
+            prev_proj = proj;
+            last_proj = proj;
+        }
+        let first = first_proj.expect("a flow packet should be emitted");
+        assert!(first < 0.35, "packet should start at the source anchor, first_proj={first}");
+        assert!(last_proj > 0.75, "packet should reach the pipe end, last_proj={last_proj}");
+        assert!(
+            last_proj > first + 0.5,
+            "flow must move toward the pipe: {first} -> {last_proj}"
+        );
+        assert!(monotonic, "flow progress along the path should not run backwards");
     }
 
     #[test]

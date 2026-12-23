@@ -8,7 +8,7 @@ const SEG = 20;
 const LINK_VERT = /* glsl */ `
   attribute vec2 aUv;
   attribute vec4 aInfo;  // stress, heat, flow, phase
-  attribute vec4 aStyle; // restLength, floatyFlag, 1.0, age
+  attribute vec4 aStyle; // restLength, floatyFlag, flowDirSign, age
   attribute vec4 aPulse; // u0, amp0, u1, amp1 — packets squeezing through this strand
   varying vec2 vUv;
   varying vec4 vInfo;
@@ -63,15 +63,18 @@ const LINK_FRAG = /* glsl */ `
 
     float body = smoothstep(1.04, 0.80, across);
     float profile = sqrt(max(0.0, 1.0 - yn * yn));   // cylindrical gel cross-section
+    // Sign of the packet travel along this strand (+1 = l.a -> l.b, -1 = l.b -> l.a), so every
+    // flow ripple / inner drift / lit wave runs downstream toward the pipe instead of backwards.
+    float flowSgn = vStyle.z < 0.0 ? -1.0 : 1.0;
 
     // Slowly churning inner mucus: noise stretched along the strand, drifting downstream.
-    float sw = vnoise(vec2(vUv.x * 2.6 - uTime * 0.28 + vInfo.w, vUv.y * 1.6 + vInfo.w * 1.3));
-    float sw2 = vnoise(vec2(vUv.x * 6.2 - uTime * 0.45, vUv.y * 2.4 - vInfo.w));
+    float sw = vnoise(vec2(vUv.x * 2.6 * flowSgn - uTime * 0.28 + vInfo.w, vUv.y * 1.6 + vInfo.w * 1.3));
+    float sw2 = vnoise(vec2(vUv.x * 6.2 * flowSgn - uTime * 0.45, vUv.y * 2.4 - vInfo.w));
     vec3 col = mix(dark, base, 0.30 + 0.70 * profile);
     col += mix(base, hi, 0.55) * ((sw - 0.5) * 0.34 - (sw2 - 0.5) * 0.20);
 
     // Wet specular streak riding the upper flank + soft bounce light on the lower rim.
-    float streak = exp(-pow((yn - 0.34) * 3.1, 2.0)) * (0.70 + 0.30 * sin(vUv.x * 9.0 - uTime * 1.4 + vInfo.w));
+    float streak = exp(-pow((yn - 0.34) * 3.1, 2.0)) * (0.70 + 0.30 * sin(vUv.x * 9.0 * flowSgn - uTime * 1.4 + vInfo.w));
     col = mix(col, hi, streak * 0.70);
     // Darker belly just under the highlight gives the strand a rounder, tube-like volume.
     float belly = exp(-pow((yn + 0.52) * 3.4, 2.0));
@@ -88,7 +91,7 @@ const LINK_FRAG = /* glsl */ `
     // Keep the amber gel body readable (shading follows the cylinder profile instead of clipping
     // to flat white), so "flowing" reads as lit syrup rather than a neon tube.
     float fl = vInfo.z;
-    float wave = 0.5 + 0.5 * sin(vUv.x * 11.0 - uTime * 9.5 + vInfo.w * 3.0);
+    float wave = 0.5 + 0.5 * sin(vUv.x * 11.0 * flowSgn - uTime * 9.5 + vInfo.w * 3.0);
     float lit = clamp(fl * (0.42 + 0.58 * wave), 0.0, 1.0);
     vec3 flowTint = mix(uFlow, base, 0.42);
     col = mix(col, flowTint, lit * (0.30 + 0.42 * profile));
@@ -397,6 +400,10 @@ export function createLinks(palette) {
 
   let ribbonCount = 0;
   let packetCount = 0;
+  // Per-packet previous world position (keyed by seed) to learn which way each strand is flowing.
+  const prevPacketPos = new Map();
+  // Smoothed signed flow direction per link (+1 = l.a -> l.b, -1 = l.b -> l.a).
+  const flowDir = new Float32Array(MAX_LINKS).fill(1);
 
   function update({ time, memory, linksPtr, linkCount, nodesPtr, nodeCount, flowsPtr, flowCount }) {
     linkMat.uniforms.uTime.value = time;
@@ -410,13 +417,25 @@ export function createLinks(palette) {
     const pkts = [];
     if (flowCount && flowsPtr) {
       const fv = new Float32Array(memory.buffer, flowsPtr, flowCount * 8);
+      const seen = new Set();
       for (let i = 0; i < flowCount && pkts.length < MAX_PACKETS; i++) {
         const o = i * 8;
+        const seed = fv[o + 4];
+        const prev = prevPacketPos.get(seed);
+        const vx = prev ? fv[o] - prev.x : 0;
+        const vy = prev ? fv[o + 1] - prev.y : 0;
+        prevPacketPos.set(seed, { x: fv[o], y: fv[o + 1] });
+        seen.add(seed);
         pkts.push({
-          x: fv[o], y: fv[o + 1], r: fv[o + 2], variant: fv[o + 3], seed: fv[o + 4],
-          prog: fv[o + 5], speed: fv[o + 6], phase: fv[o + 7],
+          x: fv[o], y: fv[o + 1], r: fv[o + 2], variant: fv[o + 3], seed,
+          prog: fv[o + 5], speed: fv[o + 6], phase: fv[o + 7], vx, vy,
         });
       }
+      for (const key of prevPacketPos.keys()) {
+        if (!seen.has(key)) prevPacketPos.delete(key);
+      }
+    } else if (prevPacketPos.size) {
+      prevPacketPos.clear();
     }
 
     ribbonCount = 0;
@@ -464,6 +483,9 @@ export function createLinks(palette) {
 
         // Find up to two packets currently on this strand (projection onto the chord).
         let p0u = 0, p0a = 0, p1u = 0, p1a = 0;
+        let dirVote = 0;
+        // Idle strands forget their old flow direction so reused link slots start fresh.
+        if (flowAmt <= 0.02) flowDir[li] = 1;
         for (let pi = 0; pi < pkts.length; pi++) {
           const pk = pkts[pi];
           const rx = pk.x - ax, ry = pk.y - ay;
@@ -471,6 +493,10 @@ export function createLinks(palette) {
           if (along < -0.10 || along > 1.10) continue;
           const perp = Math.abs(rx * px + ry * py);
           if (perp > 0.34) continue;
+          // Which way is this packet moving relative to the strand's chord (l.a -> l.b)?
+          const alongV = (pk.vx * dx + pk.vy * dy) / dist;
+          if (alongV > 0.004) dirVote += 1;
+          else if (alongV < -0.004) dirVote -= 1;
           const amp = Math.min(1, (1 - perp / 0.34) * 1.18);
           if (amp > p0a) {
             p1u = p0u; p1a = p0a;
@@ -479,6 +505,11 @@ export function createLinks(palette) {
             p1u = along; p1a = amp;
           }
         }
+        if (dirVote !== 0) {
+          const target = dirVote > 0 ? 1 : -1;
+          flowDir[li] += (target - flowDir[li]) * 0.35;
+        }
+        const flowSgn = flowDir[li] >= 0 ? 1 : -1;
 
         // Strand centre-line: both Rust bending modes bow the strand laterally, plus fine
         // traveling shimmers (idle breathing, tension shiver, flow ripple, S-curve flutter).
@@ -490,7 +521,7 @@ export function createLinks(palette) {
             bend2 * s2 * 0.92 +
             0.018 * env * Math.sin(time * 2.2 + phase + u * 3.0) +
             0.026 * s2 * Math.sin(time * 2.9 + phase * 1.4 - u * 2.0) +
-            0.060 * flowAmt * env * Math.sin(time * 8.0 - u * 10.0 + phase) +
+            0.060 * flowAmt * env * Math.sin(flowSgn * u * 10.0 - time * 8.0 + phase) +
             0.040 * strainPos * env * Math.sin(time * 5.5 + phase * 1.3 + u * 4.5)
           );
         };
@@ -531,7 +562,7 @@ export function createLinks(palette) {
           const e = Math.min(u, 1 - u) * dist; // world distance to the nearer blob centre
           const meniscus = Math.exp(-(e * e) / (0.40 * 0.40));
           const waist = 0.80 + 0.20 * env;
-          const peristalsis = 1.0 + 0.30 * flowAmt * (0.25 + 0.75 * env) * Math.max(0, Math.sin(u * 9.0 - time * 8.5 + phase));
+          const peristalsis = 1.0 + 0.30 * flowAmt * (0.25 + 0.75 * env) * Math.max(0, Math.sin(flowSgn * u * 9.0 - time * 8.5 + phase));
           const pulse = pulseAt(u);
           let half = baseHalf * waist * thin * fat * flowStretch * ageScale * (1.0 + bulgeAmp * meniscus) * peristalsis;
           half *= 1.0 + 0.62 * pulse;
@@ -559,7 +590,7 @@ export function createLinks(palette) {
             infos[vv * 4 + 3] = phase;
             styles[vv * 4] = rest;
             styles[vv * 4 + 1] = floatyFlag;
-            styles[vv * 4 + 2] = 1;
+            styles[vv * 4 + 2] = flowSgn;
             styles[vv * 4 + 3] = age;
             pulses[vv * 4] = p0u;
             pulses[vv * 4 + 1] = p0a;
