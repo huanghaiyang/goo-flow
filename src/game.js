@@ -212,6 +212,21 @@ export class Game {
     for (const a of lv.anchors) {
       w.add_anchor(a.x, a.y, !!a.source);
     }
+    // Moving anchors: pendulums (swing) and elevator / glider patrols.
+    for (let i = 0; i < lv.anchors.length; i++) {
+      const a = lv.anchors[i];
+      if (a.swing) {
+        const sw = a.swing;
+        w.set_anchor_swing(i, sw.pivot[0], sw.pivot[1], sw.amp ?? 0.3, sw.period ?? 4.0, sw.phase ?? 0);
+      } else if (a.patrol) {
+        const pt = a.patrol;
+        w.set_anchor_patrol(i, pt.from[0], pt.from[1], pt.to[0], pt.to[1], pt.period ?? 5.0, pt.phase ?? 0);
+      }
+    }
+    // Warm-air columns (updrafts).
+    for (const up of lv.updrafts ?? []) {
+      w.add_updraft(up.x, up.y, up.rx ?? 2.2, up.ry ?? 3.0, up.strength ?? 12.0);
+    }
     const sourceIdx = lv.anchors.findIndex((a) => a.source);
     w.set_goal(lv.pipe.x, lv.pipe.y, lv.pipe.r, sourceIdx, lv.required);
     w.set_spawn_point((lv.pool.minX + lv.pool.maxX) * 0.5, lv.pool.floorY + 1.4);
@@ -808,7 +823,7 @@ export class Game {
 
     // ---- terrain ----
     if (this.terrain) {
-      this.terrain.userData.update(time, [wind.x * 0.35, wind.y * 0.35], this.pixelScale);
+      this.terrain.userData.update(time, [wind.x, wind.y], this.pixelScale);
     }
 
     // ---- pipes ----
@@ -817,6 +832,14 @@ export class Game {
     if (this.acid) this.acid.userData.update(time);
 
     // ---- anchor rings ----
+    // Anchor nodes are always added first, so node i is anchor i. Rings follow live node
+    // positions so swinging pendulums and patrol elevators keep their halo attached.
+    if (nodeCount >= this.anchorRings.length && this.anchorRings.length > 0) {
+      const anchorView = new Float32Array(this.memory.buffer, nodesPtr, nodeCount * 16);
+      for (let i = 0; i < this.anchorRings.length; i++) {
+        this.anchorRings[i].ring.setPosition(anchorView[i * 16], anchorView[i * 16 + 1]);
+      }
+    }
     const holdBoost = this.held && this.mode === 'playing' ? 0.22 : 0;
     for (const r of this.anchorRings) {
       r.ring.setTime(time);

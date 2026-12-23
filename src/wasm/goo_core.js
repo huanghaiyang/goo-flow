@@ -54,6 +54,19 @@ export class GooWorld {
         return ret >>> 0;
     }
     /**
+     * Register a warm-air column (ellipse centred at x,y with radii rx,ry). `strength` is the
+     * upward acceleration at its core for a free goo; built goo receive 72% (lightening a span
+     * without tearing it out of the hands of gravity).
+     * @param {number} x
+     * @param {number} y
+     * @param {number} rx
+     * @param {number} ry
+     * @param {number} strength
+     */
+    add_updraft(x, y, rx, ry, strength) {
+        wasm.gooworld_add_updraft(this.__wbg_ptr, x, y, rx, ry, strength);
+    }
+    /**
      * Release the held goo without connecting it (it drops at its current position).
      */
     cancel_hold() {
@@ -228,6 +241,32 @@ export class GooWorld {
         wasm.gooworld_reset(this.__wbg_ptr, min_x, min_y, max_x, max_y);
     }
     /**
+     * Turn anchor `anchor_idx` into an elevator / glider between two points (cosine ease).
+     * @param {number} anchor_idx
+     * @param {number} x0
+     * @param {number} y0
+     * @param {number} x1
+     * @param {number} y1
+     * @param {number} period
+     * @param {number} phase
+     */
+    set_anchor_patrol(anchor_idx, x0, y0, x1, y1, period, phase) {
+        wasm.gooworld_set_anchor_patrol(this.__wbg_ptr, anchor_idx, x0, y0, x1, y1, period, phase);
+    }
+    /**
+     * Turn anchor `anchor_idx` into a pendulum: it swings about (pivot_x, pivot_y) with the
+     * current anchor offset as radius, angular amplitude `amp` radians, `period` seconds.
+     * @param {number} anchor_idx
+     * @param {number} pivot_x
+     * @param {number} pivot_y
+     * @param {number} amp
+     * @param {number} period
+     * @param {number} phase
+     */
+    set_anchor_swing(anchor_idx, pivot_x, pivot_y, amp, period, phase) {
+        wasm.gooworld_set_anchor_swing(this.__wbg_ptr, anchor_idx, pivot_x, pivot_y, amp, period, phase);
+    }
+    /**
      * @param {boolean} active
      * @param {number} x
      * @param {number} y
@@ -389,6 +428,20 @@ export class GooWorld {
     undo() {
         const ret = wasm.gooworld_undo(this.__wbg_ptr);
         return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    updrafts_count() {
+        const ret = wasm.gooworld_updrafts_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    updrafts_ptr() {
+        const ret = wasm.gooworld_updrafts_ptr(this.__wbg_ptr);
+        return ret >>> 0;
     }
 }
 if (Symbol.dispose) GooWorld.prototype[Symbol.dispose] = GooWorld.prototype.free;

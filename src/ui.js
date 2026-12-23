@@ -406,7 +406,7 @@ export class UI {
     const hasProgress = completed > 0 || progress.unlocked > 1;
     this.el.btnStartLabel.textContent = hasProgress ? '继续旅程' : '开始旅程';
     if (!hasProgress) {
-      this.el.titleProgress.textContent = '五座手工关卡 · 进度自动保存在本机';
+      this.el.titleProgress.textContent = `${this.levels.length} 座手工关卡 · 进度自动保存在本机`;
     } else if (completed >= this.levels.length) {
       this.el.titleProgress.textContent = `全部 ${this.levels.length} 关已通关 · 欢迎重温任意一座立体模型`;
     } else {

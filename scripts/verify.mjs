@@ -476,6 +476,8 @@ async function main() {
     await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForFunction(() => window.__gooflow && window.__gooflow.ready === true, { timeout: 45000 });
     await sleep(1400);
+    const levelTotal = await page.evaluate(() => window.__gooflow.LEVELS.length);
+    console.log('LEVELS:', levelTotal);
 
     const bootInfo = await page.evaluate(() => {
       const d = window.__gooflow;
@@ -503,7 +505,7 @@ async function main() {
       await raf2(page);
       await shot(page, '02-level1-start.png');
 
-      const levelOrder = ONLY != null ? [Number(ONLY)] : [0, 1, 2, 3, 4];
+      const levelOrder = ONLY != null ? [Number(ONLY)] : Array.from({ length: levelTotal }, (_, i) => i);
       for (let k = 0; k < levelOrder.length; k++) {
         const li = levelOrder[k];
         if (ONLY != null) {
@@ -518,11 +520,11 @@ async function main() {
           console.log('FAIL STATE:', JSON.stringify(result.stats));
           await shot(page, `99-level${li + 1}-fail.png`);
           // Unlock & continue to next level for coverage.
-          await page.evaluate((i) => {
+          await page.evaluate((i, total) => {
             const g = window.__gooflow.game;
-            g.progress.unlocked = Math.max(g.progress.unlocked, Math.min(5, i + 2));
-            if (i + 1 < 5) g.startLevel(i + 1);
-          }, li);
+            g.progress.unlocked = Math.max(g.progress.unlocked, Math.min(total, i + 2));
+            if (i + 1 < total) g.startLevel(i + 1);
+          }, li, levelTotal);
           await sleep(500);
           continue;
         }
@@ -546,7 +548,7 @@ async function main() {
         console.log('  win screen:', JSON.stringify(winInfo));
         if (!winInfo.visible) errors.push(`win screen not visible after level ${li + 1}`);
 
-        if (ONLY == null && li < 4) {
+        if (ONLY == null && li < levelTotal - 1) {
           if (!winInfo.visible || !winInfo.nextVisible) {
             errors.push(`next button unavailable after level ${li + 1}`);
           } else {
@@ -577,6 +579,7 @@ async function main() {
       }));
       console.log('LEVEL SELECT:', JSON.stringify(levelInfo));
       if (!levelInfo.open) errors.push('level select did not open');
+      if (levelInfo.cards !== levelTotal) errors.push(`level select cards: expected ${levelTotal}, got ${levelInfo.cards}`);
       await page.click('#btn-levels-back');
       await sleep(300);
 
@@ -638,6 +641,46 @@ async function main() {
         return { mode: g.mode };
       });
       void undoInfo;
+
+      // New mechanics probe: swinging anchors, patrol elevator and updraft columns.
+      const mech = await page.evaluate(() => {
+        const d = window.__gooflow;
+        const g = d.game;
+        const w = g.world;
+        const anchorsPos = () => {
+          const v = new Float32Array(d.wasm.memory.buffer, w.nodes_ptr(), w.node_count() * 16);
+          return [[v[0], v[1]], [v[16], v[17]], [v[32], v[33]], [v[48], v[49]]];
+        };
+        const maxMove = (a, b, c, idx) => {
+          const p = [a[idx], b[idx], c[idx]];
+          let m = 0;
+          for (let k = 0; k < 2; k++) m = Math.max(m, Math.hypot(p[k + 1][0] - p[k][0], p[k + 1][1] - p[k][1]));
+          return m;
+        };
+        g.startLevel(6); // level 7: two pendulum anchors (nodes 1 and 2)
+        const s0 = anchorsPos();
+        g.advance(0.9);
+        const s1 = anchorsPos();
+        g.advance(0.9);
+        const s2 = anchorsPos();
+        const swingB = maxMove(s0, s1, s2, 1);
+        const swingC = maxMove(s0, s1, s2, 2);
+        g.startLevel(7); // level 8: elevator patrol anchor (node 1) + updraft column
+        const e0 = anchorsPos();
+        g.advance(1.1);
+        const e1 = anchorsPos();
+        g.advance(1.1);
+        const e2 = anchorsPos();
+        const liftB = maxMove(e0, e1, e2, 1);
+        const upd8 = w.updrafts_count();
+        g.startLevel(5); // level 6: updraft column
+        const upd6 = w.updrafts_count();
+        return { swingB, swingC, liftB, upd8, upd6 };
+      });
+      console.log('MECHANICS:', JSON.stringify(mech));
+      if (!(mech.swingB > 0.05 && mech.swingC > 0.05)) errors.push('swinging anchors did not move');
+      if (!(mech.liftB > 0.1)) errors.push('patrol elevator anchor did not move');
+      if (mech.upd6 !== 1 || mech.upd8 !== 1) errors.push('updraft columns missing');
     }
 
     const perf = await page.evaluate(() => ({ frames: window.__gooflow.frames, avgMs: window.__gooflow.avgMs, lastError: window.__gooflow.lastError || null }));

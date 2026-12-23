@@ -69,6 +69,10 @@ struct Node {
     rest_cov: [f32; 3], // symmetric 2x2: [c00, c01, c11]
     stress: f32,
     build_order: u32,
+    // Built-goo gel "gulp": a damped isotropic swell driven by passing flow packets and
+    // landing impacts, so a truss visibly swallows the goo streaming through it.
+    jiggle: f32,
+    jiggle_v: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -98,6 +102,32 @@ struct Link {
     prev_mid_vx: f32,
     prev_mid_vy: f32,
     prev_end_dv: f32,
+}
+
+/// A warm-air column. Free and built goo inside the ellipse get a smooth upward accel
+/// (`strength` at the core, fading to zero at the rim) plus a faint turbulent sway.
+#[derive(Clone, Copy, Debug)]
+struct Updraft {
+    pos: V2,
+    rx: f32,
+    ry: f32,
+    strength: f32,
+    phase: f32,
+}
+
+/// A moving anchor. kind 0 swings about `pivot` (base_off = anchor - pivot, amp in radians);
+/// kind 1 glides back and forth between `from` and `to` with a cosine ease.
+#[derive(Clone, Copy, Debug)]
+struct Mover {
+    node: usize,
+    kind: u8,
+    pivot: V2,
+    base_off: V2,
+    amp: f32,
+    from: V2,
+    to: V2,
+    period: f32,
+    phase: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -174,6 +204,10 @@ pub struct GooWorld {
     hazard_enabled: bool,
     hazard_y: f32,
 
+    // Special mechanics: warm-air columns and moving anchors
+    updrafts: Vec<Updraft>,
+    movers: Vec<Mover>,
+
     // Bookkeeping
     time: f32,
     broken_links: u32,
@@ -186,6 +220,7 @@ pub struct GooWorld {
     link_view: Vec<f32>,
     flow_view: Vec<f32>,
     fluid_view: Vec<f32>,
+    updraft_view: Vec<f32>,
     events: Vec<f32>,
 }
 
@@ -242,6 +277,8 @@ impl GooWorld {
             wind_period: 4.0,
             hazard_enabled: false,
             hazard_y: -6.25,
+            updrafts: Vec::new(),
+            movers: Vec::new(),
             time: 0.0,
             broken_links: 0,
             lost_count: 0,
@@ -250,6 +287,7 @@ impl GooWorld {
             link_view: Vec::new(),
             flow_view: Vec::new(),
             fluid_view: Vec::new(),
+            updraft_view: Vec::new(),
             events: Vec::new(),
         };
         w.reset(-12.0, -6.75, 12.0, 6.75);
@@ -293,6 +331,9 @@ impl GooWorld {
         self.wind_period = 4.0;
         self.hazard_enabled = false;
         self.hazard_y = min_y + 0.5;
+        self.updrafts.clear();
+        self.movers.clear();
+        self.updraft_view.clear();
         self.time = 0.0;
         self.broken_links = 0;
         self.lost_count = 0;
@@ -364,6 +405,85 @@ impl GooWorld {
         self.hazard_enabled = enabled;
     }
 
+    /// Register a warm-air column (ellipse centred at x,y with radii rx,ry). `strength` is the
+    /// upward acceleration at its core for a free goo; built goo receive 72% (lightening a span
+    /// without tearing it out of the hands of gravity).
+    pub fn add_updraft(&mut self, x: f32, y: f32, rx: f32, ry: f32, strength: f32) {
+        let phase = self.updrafts.len() as f32 * 1.7;
+        self.updrafts.push(Updraft {
+            pos: v2(x, y),
+            rx: rx.max(0.3),
+            ry: ry.max(0.3),
+            strength,
+            phase,
+        });
+    }
+
+    /// Turn anchor `anchor_idx` into a pendulum: it swings about (pivot_x, pivot_y) with the
+    /// current anchor offset as radius, angular amplitude `amp` radians, `period` seconds.
+    pub fn set_anchor_swing(
+        &mut self,
+        anchor_idx: i32,
+        pivot_x: f32,
+        pivot_y: f32,
+        amp: f32,
+        period: f32,
+        phase: f32,
+    ) {
+        let idx = anchor_idx.max(0) as usize;
+        let Some(nd) = self.nodes.get(idx).copied() else {
+            return;
+        };
+        if nd.state != STATE_ANCHOR {
+            return;
+        }
+        let pivot = v2(pivot_x, pivot_y);
+        self.movers.retain(|m| m.node != idx);
+        self.movers.push(Mover {
+            node: idx,
+            kind: 0,
+            pivot,
+            base_off: nd.pos - pivot,
+            amp,
+            from: nd.pos,
+            to: nd.pos,
+            period: period.max(0.5),
+            phase,
+        });
+    }
+
+    /// Turn anchor `anchor_idx` into an elevator / glider between two points (cosine ease).
+    pub fn set_anchor_patrol(
+        &mut self,
+        anchor_idx: i32,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        period: f32,
+        phase: f32,
+    ) {
+        let idx = anchor_idx.max(0) as usize;
+        let Some(nd) = self.nodes.get(idx).copied() else {
+            return;
+        };
+        if nd.state != STATE_ANCHOR {
+            return;
+        }
+        self.movers.retain(|m| m.node != idx);
+        self.movers.push(Mover {
+            node: idx,
+            kind: 1,
+            pivot: nd.pos,
+            base_off: v2(0.0, 0.0),
+            amp: 0.0,
+            from: v2(x0, y0),
+            to: v2(x1, y1),
+            period: period.max(0.5),
+            phase,
+        });
+    }
+
     pub fn add_terrain_segment(
         &mut self,
         ax: f32,
@@ -417,6 +537,8 @@ impl GooWorld {
             rest_cov: [0.0; 3],
             stress: 0.0,
             build_order: 0,
+            jiggle: 0.0,
+            jiggle_v: 0.0,
         });
         idx as i32
     }
@@ -450,6 +572,8 @@ impl GooWorld {
             rest_cov: [0.0; 3],
             stress: 0.0,
             build_order: 0,
+            jiggle: 0.0,
+            jiggle_v: 0.0,
         });
         idx as i32
     }
@@ -515,6 +639,9 @@ impl GooWorld {
     pub fn step(&mut self, dt: f32) {
         let dt = dt.clamp(1.0 / 240.0, 1.0 / 30.0);
         self.time += dt;
+        // Moving anchors (pendulums / patrol glides) are kinematic: they carry whatever
+        // structure is attached to them and inject momentum through their own velocity.
+        self.update_movers(dt);
 
         // The held goo follows the pointer exactly, while retaining pointer velocity for
         // natural squash-and-stretch and for throwing when released without candidates.
@@ -593,6 +720,35 @@ impl GooWorld {
         self.wind_dir * mag
     }
 
+    fn update_movers(&mut self, dt: f32) {
+        let time = self.time;
+        let inv_dt = 1.0 / dt.max(1e-4);
+        for m in &self.movers {
+            if m.node >= self.nodes.len() {
+                continue;
+            }
+            let nd = self.nodes[m.node];
+            if nd.state != STATE_ANCHOR {
+                continue;
+            }
+            let old = nd.pos;
+            let p = if m.kind == 0 {
+                let ang = m.amp * (time * TWO_PI / m.period + m.phase).sin();
+                let (s, c) = ang.sin_cos();
+                m.pivot + v2(m.base_off.x * c - m.base_off.y * s, m.base_off.x * s + m.base_off.y * c)
+            } else {
+                let k = 0.5 - 0.5 * (time * TWO_PI / m.period + m.phase).cos();
+                m.from + (m.to - m.from) * k
+            };
+            let mut nd = nd;
+            nd.pos = p;
+            nd.prev = old;
+            nd.vel = (p - old) * inv_dt;
+            nd.home = p;
+            self.nodes[m.node] = nd;
+        }
+    }
+
     fn substep(&mut self, h: f32) {
         let n = self.nodes.len();
         let time = self.time;
@@ -635,9 +791,40 @@ impl GooWorld {
                         * if floaty { 1.35 } else { 1.0 };
                     acc += wind * f;
                 }
+                // Warm-air columns: core-weighted lift that also nudges sideways a little.
+                for up in &self.updrafts {
+                    let ux = (nd.pos.x - up.pos.x) / up.rx;
+                    let uy = (nd.pos.y - up.pos.y) / up.ry;
+                    let r2 = ux * ux + uy * uy;
+                    if r2 < 1.0 {
+                        let f = (1.0 - r2) * (1.0 - r2);
+                        let gain = if nd.state == STATE_BUILT { 0.72 } else { 1.0 }
+                            * if floaty { 1.12 } else { 1.0 };
+                        acc.y += up.strength * gain * f;
+                        acc.x += (time * 1.9 + nd.phase * 2.3 + up.phase).sin()
+                            * up.strength
+                            * 0.075
+                            * gain
+                            * f;
+                    }
+                }
                 if nd.state == STATE_FREE {
                     if floaty {
                         acc.x += (time * 0.85 + nd.phase * 2.2).sin() * 1.1;
+                        // Soft cloud ceiling / side walls keep loose floaties hovering in view.
+                        let top = self.bounds_max.y - 1.15;
+                        if nd.pos.y > top {
+                            let over = ((nd.pos.y - top) / 0.9).clamp(0.0, 1.4);
+                            acc.y -= g * 2.6 * over;
+                        }
+                        let right = self.bounds_max.x - 1.0;
+                        if nd.pos.x > right {
+                            acc.x -= (nd.pos.x - right) * 16.0;
+                        }
+                        let left = self.bounds_min.x + 1.0;
+                        if nd.pos.x < left {
+                            acc.x += (left - nd.pos.x) * 16.0;
+                        }
                     } else {
                         acc.x += (time * 2.0 + nd.phase * 3.7).sin() * 1.7;
                         // tiny periodic hop so sitting goos feel alive
@@ -705,6 +892,9 @@ impl GooWorld {
             let mut nd = self.nodes[i];
             if nd.state == STATE_FREE && nd.impact > 0.0015 {
                 nd.squash_v = (nd.squash_v + nd.impact * 95.0).clamp(-1.5, 1.5);
+            } else if nd.state == STATE_BUILT && nd.impact > 0.002 {
+                // Built goo also gulps when something bumps into it.
+                nd.jiggle_v = (nd.jiggle_v + nd.impact * 34.0).clamp(-2.2, 2.2);
             }
             self.nodes[i] = nd;
         }
@@ -1562,6 +1752,8 @@ impl GooWorld {
     /// so built fibres sway and ring down like soft gel instead of rigid sticks.
     fn update_link_wobble(&mut self, dt: f32) {
         let time = self.time;
+        let wind = self.wind_current(time);
+        let wmag = wind.len();
         let nodes = &self.nodes;
         for l in self.links.iter_mut() {
             if !l.alive {
@@ -1592,7 +1784,10 @@ impl GooWorld {
             let sag = 0.075 * l.rest / (1.0 + 6.5 * tension.clamp(0.0, 1.5));
             let buck_sign = if (l.phase * 5.3).sin() >= 0.0 { 1.0 } else { -1.0 };
             let buck = 0.14 * l.rest * (-l.strain).clamp(0.0, 0.35) * buck_sign;
-            let b_eq = -sag * ny + buck;
+            // Steady wind pressure bows the strand toward the wind's normal component.
+            let wn = wind.x * nx + wind.y * ny;
+            let wind_bow = (wn * 0.022 * l.rest).clamp(-0.11 * l.rest, 0.11 * l.rest);
+            let b_eq = -sag * ny + buck + wind_bow;
             let k = 195.0;
             let c = 6.2;
             l.bend_v += (k * (b_eq - l.bend) - c * l.bend_v) * dt;
@@ -1600,6 +1795,14 @@ impl GooWorld {
             // A passing packet nudges the strand so flowing fibres shimmer with small ripples.
             if l.flow > 0.04 {
                 l.bend_v += (time * 11.0 + l.phase * 1.7).sin() * l.flow * 1.8 * dt;
+            }
+            // Gust flutter: two incommensurate frequencies keep every fibre shimmering
+            // slightly differently; strength scales with wind speed. Both modes participate.
+            if wmag > 0.02 {
+                let flutter = (time * 6.1 + l.phase * 1.9).sin() * 0.62
+                    + (time * 10.7 + l.phase * 3.1).sin() * 0.38;
+                l.bend_v += flutter * wmag * 1.55 * dt;
+                l.bend2_v += (time * 7.9 + l.phase * 2.3).sin() * wmag * 0.62 * dt;
             }
             // Second, antisymmetric mode: ends sliding past each other in the normal direction.
             let van = a.vel.x * nx + a.vel.y * ny;
@@ -1622,6 +1825,7 @@ impl GooWorld {
         let n = self.nodes.len();
         let time = self.time;
         let mut s = vec![[0.0f32; 4]; n];
+        let mut flow_load = vec![0.0f32; n];
         for l in &self.links {
             if !l.alive {
                 continue;
@@ -1636,16 +1840,26 @@ impl GooWorld {
                 for k in 0..4 {
                     s[l.a][k] += o[k];
                 }
+                if l.flow > 0.001 {
+                    flow_load[l.a] += l.flow;
+                }
             }
             if self.nodes[l.b].state == STATE_BUILT {
                 for k in 0..4 {
                     s[l.b][k] += o[k];
+                }
+                if l.flow > 0.001 {
+                    flow_load[l.b] += l.flow;
                 }
             }
         }
 
         for i in 0..n {
             let mut nd = self.nodes[i];
+            if nd.state != STATE_BUILT {
+                nd.jiggle *= (-8.0 * dt).exp();
+                nd.jiggle_v = 0.0;
+            }
             match nd.state {
                 STATE_BUILT => {
                     let cov = nd.rest_cov;
@@ -1673,7 +1887,11 @@ impl GooWorld {
                     let a10 = (sm[2] * i00 + sm[3] * i01) * w;
                     let a11 = 1.0 + (sm[2] * i01 + sm[3] * i11 - 1.0) * w;
                     let det_a = a00 * a11 - a01 * a10;
-                    let breathe = 1.0 + 0.014 * (time * 3.1 + nd.phase).sin();
+                    // Gel gulp oscillator: packets streaming through the truss and bumps make
+                    // built goo swell and settle like jelly (damped, clamped isotropic).
+                    nd.jiggle_v += (150.0 * (0.085 * flow_load[i] - nd.jiggle) - 9.5 * nd.jiggle_v) * dt;
+                    nd.jiggle = (nd.jiggle + nd.jiggle_v * dt).clamp(-0.05, 0.10);
+                    let breathe = 1.0 + 0.014 * (time * 3.1 + nd.phase).sin() + nd.jiggle;
                     if det_a > 1e-3 {
                         // Polar decomposition A = R(theta) * U with U symmetric.
                         let theta = (a10 - a01).atan2(a00 + a11);
@@ -1870,6 +2088,17 @@ impl GooWorld {
             self.flow_view.push(p.phase);
         }
 
+        // Warm-air columns: 6 floats each [x, y, rx, ry, strength, phase].
+        self.updraft_view.clear();
+        for up in &self.updrafts {
+            self.updraft_view.push(up.pos.x);
+            self.updraft_view.push(up.pos.y);
+            self.updraft_view.push(up.rx);
+            self.updraft_view.push(up.ry);
+            self.updraft_view.push(up.strength);
+            self.updraft_view.push(up.phase);
+        }
+
         self.fluid.build_view(&mut self.fluid_view);
     }
 
@@ -1933,6 +2162,14 @@ impl GooWorld {
 
     pub fn fluid_len(&self) -> u32 {
         (self.fluid_view.len() / 4) as u32
+    }
+
+    pub fn updrafts_ptr(&self) -> *const f32 {
+        self.updraft_view.as_ptr()
+    }
+
+    pub fn updrafts_count(&self) -> u32 {
+        self.updrafts.len() as u32
     }
 
     pub fn time(&self) -> f32 {
@@ -2386,5 +2623,172 @@ mod tests {
         }
         assert!(w.fluid_len() > 20);
         assert!(w.fluid_ptr() as usize != 0);
+    }
+
+    #[test]
+    fn wind_bows_and_flutters_links() {
+        let mut w = GooWorld::new();
+        setup_floor(&mut w);
+        w.add_anchor(0.0, 1.0, true);
+        w.add_anchor(3.0, 1.0, false);
+        let g = w.add_free(1.5, 0.4, 0) as usize;
+        assert_eq!(pick_build(&mut w, g as i32, 1.5, 0.4), 2);
+        for _ in 0..120 {
+            w.step(1.0 / 60.0);
+        }
+        // World-space upward bow of both strands (bend is signed along each link's own
+        // normal, and the two normals point opposite ways, so project onto +y).
+        let uplift = |w: &GooWorld| -> f32 {
+            w.links
+                .iter()
+                .filter(|l| l.alive)
+                .map(|l| {
+                    let a = w.nodes[l.a].pos;
+                    let b = w.nodes[l.b].pos;
+                    let len = (b - a).len().max(1e-4);
+                    l.bend * (b.x - a.x) / len
+                })
+                .sum::<f32>()
+                / 2.0
+        };
+        let alive0 = w.links.iter().filter(|l| l.alive).count();
+        assert_eq!(alive0, 2, "bridge links should survive settling");
+        // Calm air: the strands settle hanging slightly downward (negative uplift).
+        let calm = uplift(&w);
+        assert!(calm < -0.02, "gravity should sag the strands, calm={calm}");
+        // A steady wind blowing straight up bows both strands up and keeps them fluttering.
+        w.set_wind(0.0, 1.0, 4.4, 0.0, 6.0);
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        let mut sum = 0.0f32;
+        let mut cnt = 0.0f32;
+        for _ in 0..150 {
+            w.step(1.0 / 60.0);
+            for l in &w.links {
+                if l.alive {
+                    assert!(l.bend.is_finite() && l.bend_v.is_finite());
+                    assert!(l.bend.abs() <= 0.30 * l.rest + 1e-4);
+                }
+            }
+            let u = uplift(&w);
+            lo = lo.min(u);
+            hi = hi.max(u);
+            sum += u;
+            cnt += 1.0;
+        }
+        let mean = sum / cnt;
+        assert!(mean > calm + 0.03, "wind should bow strands up: calm={calm} mean={mean}");
+        assert!(mean > 0.02, "steady wind bow should be clearly visible, mean={mean}");
+        assert!(hi - lo > 0.002, "steady wind should still flutter, span={}", hi - lo);
+    }
+
+    #[test]
+    fn flowing_packets_make_built_goo_jiggle() {
+        let mut w = GooWorld::new();
+        setup_floor(&mut w);
+        let src = w.add_anchor(0.0, 1.0, true);
+        let _b = w.add_anchor(3.0, 0.8, false);
+        let g = w.add_free(2.35, 2.0, 0) as usize;
+        assert_eq!(pick_build(&mut w, g as i32, 2.35, 2.0), 2);
+        for k in 0..5 {
+            w.add_free(-4.0 + k as f32 * 0.9, -0.5, 0);
+        }
+        w.set_goal(3.2, 2.0, 1.3, src, 3);
+        w.set_spawn_point(-3.0, -0.2);
+        w.set_packet_speed(6.0, 0.12);
+        let mut max_jiggle = 0.0f32;
+        for _ in 0..600 {
+            w.step(1.0 / 60.0);
+            max_jiggle = max_jiggle.max(w.nodes[g].jiggle.abs());
+            assert!(w.nodes[g].jiggle.is_finite());
+        }
+        assert!(max_jiggle > 0.004, "flow should make built goo gulp, max={max_jiggle}");
+        assert!(max_jiggle < 0.12, "gulp should stay clamped, max={max_jiggle}");
+    }
+
+    #[test]
+    fn updraft_lifts_free_goo_and_lightens_built_span() {
+        // Free goo hovering inside a strong column rises.
+        let mut w = GooWorld::new();
+        setup_floor(&mut w);
+        w.add_updraft(0.0, 0.0, 2.5, 3.0, 26.0);
+        let g = w.add_free(0.2, 0.0, 0) as usize;
+        let y0 = w.nodes[g].pos.y;
+        for _ in 0..48 {
+            w.step(1.0 / 60.0);
+        }
+        let nd = w.nodes[g];
+        assert!(nd.pos.y.is_finite());
+        assert!(nd.pos.y > y0 + 0.8, "updraft should carry free goo upward, y={}", nd.pos.y);
+        assert_eq!(w.updrafts_count(), 1);
+        assert!(!w.updrafts_ptr().is_null());
+
+        // Lightened span: a built goo hanging in a V between two high anchors is lifted once
+        // the column's pull on built goo beats gravity.
+        let mut w2 = GooWorld::new();
+        setup_floor(&mut w2);
+        // Park the default pipe far away so the suction pin does not hold the test node.
+        w2.set_goal(11.0, 5.5, 0.5, -1, 99);
+        w2.add_anchor(-1.5, 2.0, true);
+        w2.add_anchor(1.5, 2.0, false);
+        let n1 = w2.add_free(0.0, 1.1, 0) as usize;
+        assert_eq!(pick_build(&mut w2, n1 as i32, 0.0, 1.1), 2);
+        for _ in 0..150 {
+            w2.step(1.0 / 60.0);
+        }
+        let plain = w2.nodes[n1].pos.y;
+        w2.add_updraft(0.0, 1.2, 2.4, 3.0, 30.0);
+        for _ in 0..180 {
+            w2.step(1.0 / 60.0);
+        }
+        let lifted = w2.nodes[n1].pos.y;
+        assert!(
+            lifted > plain + 0.15,
+            "updraft should lift built goo: plain={plain} lifted={lifted}"
+        );
+        assert!(w2.nodes[n1].pos.x.is_finite() && w2.nodes[n1].pos.y.is_finite());
+    }
+
+    #[test]
+    fn swinging_anchor_carries_built_goo() {
+        let mut w = GooWorld::new();
+        setup_floor(&mut w);
+        let _a = w.add_anchor(0.0, 1.5, true);
+        let b = w.add_anchor(3.0, 1.5, false) as usize;
+        w.set_anchor_swing(b as i32, 3.0, 3.0, 0.35, 3.0, 0.0);
+        let g = w.add_free(1.5, 2.2, 0) as usize;
+        assert_eq!(pick_build(&mut w, g as i32, 1.5, 2.2), 2);
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut survive = true;
+        for _ in 0..240 {
+            w.step(1.0 / 60.0);
+            let bx = w.nodes[b].pos.x;
+            assert!(bx.is_finite() && w.nodes[g].pos.x.is_finite());
+            min_x = min_x.min(bx);
+            max_x = max_x.max(bx);
+            if !w.links.iter().any(|l| l.alive && (l.a == b || l.b == b)) {
+                survive = false;
+            }
+        }
+        assert!(survive, "links to the pendulum anchor should survive a gentle swing");
+        assert!(max_x - min_x > 0.4, "anchor should swing, range={}", max_x - min_x);
+        let d = (w.nodes[g].pos - w.nodes[b].pos).len();
+        assert!(d < 2.4, "attached goo should follow the anchor, d={d}");
+
+        // Patrol elevator: anchor glides between two points and reaches both.
+        let mut w2 = GooWorld::new();
+        setup_floor(&mut w2);
+        let a2 = w2.add_anchor(0.0, 0.5, false) as usize;
+        w2.set_anchor_patrol(a2 as i32, 0.0, 0.2, 0.0, 1.8, 2.0, 0.0);
+        let mut ylo = f32::INFINITY;
+        let mut yhi = f32::NEG_INFINITY;
+        for _ in 0..180 {
+            w2.step(1.0 / 60.0);
+            let y = w2.nodes[a2].pos.y;
+            ylo = ylo.min(y);
+            yhi = yhi.max(y);
+        }
+        assert!(yhi - ylo > 1.2, "patrol anchor should traverse its path, range={}", yhi - ylo);
     }
 }
