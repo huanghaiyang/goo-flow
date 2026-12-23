@@ -1,0 +1,22 @@
+{
+  "name": "goo-world",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "粘粘世界 GOOFLOW — Vite + Three.js + Rust/WASM CPU soft-body physics & viscoelastic goo fluid",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5185",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4185",
+    "build:wasm": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-wasm.ps1",
+    "test:core": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-core.ps1",
+    "verify": "node scripts/verify.mjs"
+  },
+  "dependencies": {
+    "three": "0.170.0"
+  },
+  "devDependencies": {
+    "puppeteer-core": "23.11.1",
+    "vite": "5.4.21"
+  }
+}

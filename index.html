@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#0a1420" />
+    <meta name="color-scheme" content="dark" />
+    <title>GOOFLOW · 粘粘世界</title>
+    <!-- Critical bootstrap CSS: the dark stage + animated boot loader are inlined so the very
+         first paint is already styled. The full stylesheet below is loaded non-blocking
+         (media="print" swapped to "all" on load), so slow CSS can never hold back the first paint. -->
+    <style>
+      html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#060c14;color:#fff8ea;
+        font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Segoe UI",system-ui,sans-serif}
+      .hidden{display:none!important}
+      #app{position:relative;width:100%;height:100%;overflow:hidden;background:#07111b}
+      #stage{position:absolute;inset:0;width:100%;height:100%;display:block;background:#05090f}
+      #boot-screen{position:absolute;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;
+        background:radial-gradient(circle at 50% 38%,#173344 0%,#07111b 62%,#04090f 100%);
+        transition:opacity .55s ease}
+      #boot-screen.fade-out{opacity:0;pointer-events:none}
+      .boot-inner{text-align:center;padding:24px}
+      .boot-logo{font-family:Georgia,"Times New Roman","Songti SC","SimSun",serif;font-size:clamp(44px,8vw,92px);
+        font-weight:700;letter-spacing:.08em;line-height:1;color:#ffe6b0;animation:boot-glow 2.4s ease-in-out infinite}
+      .boot-sub{margin-top:13px;font-size:11.5px;letter-spacing:.22em;color:rgba(255,255,255,.62)}
+      .boot-bar{width:220px;height:3px;margin:22px auto 0;border-radius:99px;background:rgba(255,255,255,.13);overflow:hidden}
+      .boot-fill{width:42%;height:100%;border-radius:99px;background:linear-gradient(90deg,#ffd277,#7ff7e2);
+        animation:boot-slide 1.5s cubic-bezier(.45,.05,.4,.95) infinite}
+      #boot-screen.error .boot-bar{display:none}
+      #boot-screen.error .boot-sub{color:#ffb4a8;letter-spacing:.08em}
+      @keyframes boot-slide{0%{transform:translateX(-120%)}100%{transform:translateX(260%)}}
+      @keyframes boot-glow{0%,100%{text-shadow:0 0 18px rgba(255,210,119,.25)}50%{text-shadow:0 0 34px rgba(255,210,119,.55)}}
+      @media (prefers-reduced-motion:reduce){.boot-logo,.boot-fill{animation:none}}
+    </style>
+    <link
+      id="main-css"
+      rel="stylesheet"
+      href="/src/style.css"
+      media="print"
+      onload="this.media='all';this.dataset.loaded='1'"
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3CradialGradient id='g' cx='35%25' cy='30%25' r='75%25'%3E%3Cstop offset='0' stop-color='%23fff3c4'/%3E%3Cstop offset='0.45' stop-color='%23ffb35c'/%3E%3Cstop offset='1' stop-color='%23b84a1e'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='32' cy='34' r='25' fill='url(%23g)'/%3E%3Ccircle cx='24' cy='26' r='6' fill='%23fffbe8' opacity='0.75'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="stage" aria-label="GOOFLOW 粘粘世界游戏画面"></canvas>
+
+      <!-- ============================== HUD ============================== -->
+      <div id="hud" class="hud hidden" aria-hidden="true">
+        <div class="hud-top">
+          <div class="hud-left glass-panel">
+            <button id="btn-home" class="icon-btn" title="返回标题 (Esc)" aria-label="返回标题">⌂</button>
+            <div class="level-badge">
+              <span class="level-num" id="hud-num">01</span>
+              <div class="level-titles">
+                <div class="level-name" id="hud-title">浅滩初醒</div>
+                <div class="level-sub" id="hud-sub">第一章 · 泥沼初醒</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-center">
+            <div class="objective glass-panel">
+              <div class="objective-row">
+                <span class="objective-label" id="obj-label">回收</span>
+                <div class="obj-dots" id="obj-dots"></div>
+                <span class="objective-count"><b id="obj-collected">0</b><span class="slash">/</span><span id="obj-required">5</span></span>
+              </div>
+              <div class="flow-chip" id="flow-chip" data-state="idle">
+                <span class="flow-dot"></span>
+                <span id="flow-text">搭建三角支架，连接源头与吸管</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-right">
+            <div class="stat-strip glass-panel">
+              <div class="stat"><span class="stat-label">搭建</span><b id="stat-built">0</b></div>
+              <div class="stat"><span class="stat-label">在途</span><b id="stat-transit">0</b></div>
+              <div class="stat"><span class="stat-label">断链</span><b id="stat-broken">0</b></div>
+            </div>
+            <div class="tool-strip glass-panel">
+              <button id="btn-undo" class="icon-btn" title="撤回 (Z)" aria-label="撤回">↶</button>
+              <button id="btn-reset" class="icon-btn" title="重置 (R)" aria-label="重置">⟳</button>
+              <button id="btn-mute" class="icon-btn" title="音效开关 (M)" aria-label="音效开关">♪</button>
+              <button id="btn-pause" class="icon-btn" title="暂停 (P)" aria-label="暂停">⏸</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-bottom">
+          <div class="hint-zone">
+            <div id="hint-card" class="hint-card glass-panel">
+              <div class="hint-head">
+                <span class="hint-kicker">物理小贴士</span>
+                <button id="btn-hint-collapse" class="mini-btn" title="收起提示" aria-label="收起提示">×</button>
+              </div>
+              <div class="hint-title" id="hint-title">搭一座三角支架</div>
+              <p class="hint-text" id="hint-text"></p>
+            </div>
+            <button id="hint-pill" class="hint-pill glass-panel hidden" title="显示提示" aria-label="显示提示">?</button>
+          </div>
+
+          <div class="controls-bar glass-panel">
+            <span class="ctrl"><kbd>左键拖拽</kbd> 抓取 / 搭建</span>
+            <span class="ctrl"><kbd>右键</kbd> 吹气</span>
+            <span class="ctrl"><kbd>Z</kbd> 撤回</span>
+            <span class="ctrl"><kbd>R</kbd> 重置</span>
+            <span class="ctrl"><kbd>P</kbd> 暂停</span>
+          </div>
+
+          <div class="hud-bottom-right">
+            <button id="btn-blow" class="blow-toggle glass-panel" title="触屏吹气模式">
+              <span class="blow-icon">≋</span><span class="blow-label">吹气</span>
+            </button>
+            <div id="wind-meter" class="wind-meter glass-panel">
+              <div class="wind-head"><span class="wind-label">风场</span><span class="wind-val" id="wind-val">微风</span></div>
+              <div class="wind-body">
+                <div class="wind-arrow" id="wind-arrow">➤</div>
+                <div class="wind-bar"><div class="wind-fill" id="wind-fill"></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ============================== TOAST ============================== -->
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+      <!-- ============================== TITLE ============================== -->
+      <section id="title-screen" class="screen title-screen">
+        <div class="title-scrim"></div>
+        <div class="title-inner">
+          <div class="title-main">
+            <div class="brand-row">
+              <span class="brand-dot"></span>
+              <span class="brand-text">GOOFLOW LABORATORY</span>
+              <span class="brand-sep">/</span>
+              <span class="brand-text dim">PHYSICS TOYBOX</span>
+            </div>
+            <div class="hero-lockup">
+              <div class="hero-kicker">RUST × THREE.JS · 软体物理 × 黏液流体</div>
+              <h1 class="hero-logo">GOOFLOW</h1>
+              <div class="hero-cn">粘粘世界</div>
+              <p class="hero-lede">
+                一座会呼吸、会绷断、会流动的粘粘生态。<br />
+                CPU 上实时求解软体支架与双密度松弛黏液，<br />
+                把每一滴黏糊糊的粘粘送进吸管。
+              </p>
+            </div>
+            <div class="title-actions">
+              <button id="btn-start" class="btn btn-primary">
+                <span class="btn-arrow">▸</span><span id="btn-start-label">开始旅程</span>
+              </button>
+              <button id="btn-levels" class="btn btn-ghost">关卡选择</button>
+            </div>
+            <div class="title-progress" id="title-progress">五座手工关卡 · 进度自动保存在本机</div>
+            <div class="title-foot">
+              <span>拖拽粘粘 · 搭三角支架 · 借锚点跳岛 · 触管回收</span>
+            </div>
+          </div>
+
+          <aside class="title-side">
+            <div class="live-card glass-panel">
+              <div class="live-head">
+                <span class="live-pulse"></span>
+                <span class="live-title">实时物理</span>
+                <span class="live-tag">LIVE</span>
+              </div>
+              <div class="live-rows">
+                <div class="live-row"><span class="live-k">物理节点</span><b id="live-nodes">0</b></div>
+                <div class="live-row"><span class="live-k">弹性纤维</span><b id="live-links">0</b></div>
+                <div class="live-row"><span class="live-k">流体粒子</span><b id="live-fluid">0</b></div>
+                <div class="live-row"><span class="live-k">渲染帧率</span><b id="live-fps">60</b></div>
+              </div>
+              <div class="live-foot">
+                <span>XPBD</span><span>Shape Matching</span><span>Double-Density Relaxation</span>
+              </div>
+            </div>
+            <div class="ref-card glass-panel">
+              <div class="ref-kicker">参考与致敬</div>
+              <p>
+                Macklin et al., <i>XPBD</i> (2016) · Müller et al., <i>Meshless Deformations</i> (2005) ·
+                Clavet et al., <i>Particle-based Viscoelastic Fluid Simulation</i> (2005) · 2D Boy, <i>World of Goo</i>
+              </p>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ============================== LEVEL SELECT ============================== -->
+      <section id="level-screen" class="screen level-screen hidden">
+        <div class="level-inner">
+          <div class="level-head">
+            <button id="btn-levels-back" class="btn btn-small btn-ghost">← 返回标题</button>
+            <div class="level-heading">
+              <div class="kicker">CHOOSE A DIORAMA</div>
+              <h2>关卡选择</h2>
+            </div>
+            <div class="level-progress-text" id="level-progress-text">0 / 5 已通关</div>
+          </div>
+          <div id="level-grid" class="level-grid"></div>
+          <div class="level-foot">完成当前关卡以解锁下一座立体模型 · 全部进度仅保存在本机浏览器</div>
+        </div>
+      </section>
+
+      <!-- ============================== PAUSE ============================== -->
+      <section id="pause-screen" class="screen modal-screen hidden">
+        <div class="modal-card glass-panel">
+          <div class="kicker">TAKE A BREATH</div>
+          <h2 class="modal-title">已暂停</h2>
+          <p class="modal-sub">粘粘与黏液暂时凝住。松开的一切，都还来得及用 Z 撤回。</p>
+          <div class="modal-actions">
+            <button id="btn-resume" class="btn btn-primary">继续游戏</button>
+            <button id="btn-pause-reset" class="btn btn-ghost">重置本关</button>
+            <button id="btn-pause-home" class="btn btn-ghost">返回标题</button>
+          </div>
+          <div class="modal-keys">
+            <span><kbd>Esc</kbd> 继续</span><span><kbd>Z</kbd> 撤回</span><span><kbd>R</kbd> 重置</span><span><kbd>M</kbd> 静音</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== WIN ============================== -->
+      <section id="win-screen" class="screen modal-screen hidden">
+        <div class="modal-card win-card glass-panel">
+          <div class="win-badge" id="win-badge">LEVEL CLEAR</div>
+          <div class="kicker" id="win-kicker">01 · 浅滩初醒</div>
+          <h2 class="modal-title" id="win-title">关卡完成</h2>
+          <p class="modal-sub" id="win-sub">吸管里传来了满足的咕嘟声。</p>
+          <div class="win-stats">
+            <div class="win-stat"><span>回收粘粘</span><b id="win-collected">5 / 5</b></div>
+            <div class="win-stat"><span>搭建节点</span><b id="win-built">0</b></div>
+            <div class="win-stat"><span>断链次数</span><b id="win-broken">0</b></div>
+            <div class="win-stat"><span>用时</span><b id="win-time">0.0s</b></div>
+          </div>
+          <div class="modal-actions">
+            <button id="btn-next" class="btn btn-primary">下一关 →</button>
+            <button id="btn-replay" class="btn btn-ghost">再玩一次</button>
+            <button id="btn-win-home" class="btn btn-ghost">返回标题</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== LOADING / ERROR ============================== -->
+      <div id="boot-screen" class="boot-screen">
+        <div class="boot-inner">
+          <div class="boot-logo">GOOFLOW</div>
+          <div class="boot-sub" id="boot-text">正在唤醒软体物理引擎…</div>
+          <div class="boot-bar"><div class="boot-fill"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
